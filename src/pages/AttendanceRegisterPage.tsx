@@ -764,8 +764,17 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                             {subj.simSubjectCeilPct}%
                           </span>
                           {hasChanges && (
-                            <span className="rounded-md border border-status-safe/40 bg-status-safe/15 px-2 py-0.5 text-xs font-bold text-status-safe">
-                              +{subj.subjectDeltaPct}% (+{subj.subjectRawDeltaPct.toFixed(2)}%)
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-xs font-bold ${
+                                subj.subjectDeltaPct > 0
+                                  ? "border-status-safe/40 bg-status-safe/15 text-status-safe"
+                                  : "border-status-danger/40 bg-status-danger/15 text-status-danger"
+                              }`}
+                            >
+                              {subj.subjectDeltaPct > 0 ? "+" : ""}
+                              {subj.subjectDeltaPct}% (
+                              {subj.subjectRawDeltaPct > 0 ? "+" : ""}
+                              {subj.subjectRawDeltaPct.toFixed(2)}%)
                             </span>
                           )}
                         </div>
@@ -793,8 +802,6 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                       <tbody className="divide-y divide-hairline">
                         {subj.components.map((comp) => {
                           const canToggle = comp.tcbr > 0;
-                          const effChanged =
-                            comp.simEffectiveConducted !== comp.officialEffectiveConducted;
                           return (
                             <tr
                               key={comp.key}
@@ -842,18 +849,7 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                                 {comp.attended}
                               </td>
                               <td className="px-3 py-2.5 text-right text-ink-primary">
-                                {effChanged ? (
-                                  <span>
-                                    <span className="line-through text-ink-muted mr-1.5">
-                                      {comp.officialEffectiveConducted}
-                                    </span>
-                                    <strong className="text-emerald">
-                                      {comp.simEffectiveConducted}
-                                    </strong>
-                                  </span>
-                                ) : (
-                                  <span>{comp.simEffectiveConducted}</span>
-                                )}
+                                {comp.conducted}
                               </td>
                               <td className="px-3 py-2.5 text-right">
                                 {comp.tcbr > 0 ? (
@@ -918,8 +914,15 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                                       {comp.simCompCeilPct}%
                                     </strong>
                                     {comp.compDeltaPct !== 0 && (
-                                      <span className="rounded bg-status-safe/15 px-1.5 py-0.5 text-[10px] font-bold text-status-safe">
-                                        +{comp.compDeltaPct}%
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                          comp.compDeltaPct > 0
+                                            ? "bg-status-safe/15 text-status-safe"
+                                            : "bg-status-danger/15 text-status-danger"
+                                        }`}
+                                      >
+                                        {comp.compDeltaPct > 0 ? "+" : ""}
+                                        {comp.compDeltaPct}%
                                       </span>
                                     )}
                                   </div>

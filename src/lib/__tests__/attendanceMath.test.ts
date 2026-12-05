@@ -119,4 +119,43 @@ describe("KL Attendance & TCBR Simulator Math", () => {
     expect(skipMany.afterSkipPct).toBe(70);
     expect(skipMany.verdict).toBe("must_attend");
   });
+
+  it("preserves raw official conducted (26, 22, 33) when Fr Date is Y and recalculates Y <-> N accurately", () => {
+    const subj24EC2229F: RawSubject = {
+      course_code: "24EC2229F",
+      course_name: "EMBEDDED SYSTEMS",
+      components: [
+        { ltps: "L", section: "S-12", attended: 20, conducted: 26, absent: 0, tcbr: 6, fr_date: "Y", portal_pct: 100 },
+        { ltps: "P", section: "S-12", attended: 16, conducted: 22, absent: 0, tcbr: 6, fr_date: "Y", portal_pct: 100 },
+      ],
+    };
+
+    const official = computeSubjectSimulation(subj24EC2229F, {});
+    expect(official.components[0].conducted).toBe(26);
+    expect(official.components[0].officialEffectiveConducted).toBe(20);
+    expect(official.components[0].officialCompCeilPct).toBe(100);
+    expect(official.components[1].conducted).toBe(22);
+    expect(official.components[1].officialEffectiveConducted).toBe(16);
+    expect(official.components[1].officialCompCeilPct).toBe(100);
+
+    // Toggle L from Y -> N: effective conducted = 26, raw conducted stays 26, 20/26 = 76.92% -> 77%
+    const keyL = getComponentKey("24EC2229F", "L", 0);
+    const toggled = computeSubjectSimulation(subj24EC2229F, { [keyL]: "N" });
+    expect(toggled.components[0].conducted).toBe(26);
+    expect(toggled.components[0].simEffectiveConducted).toBe(26);
+    expect(toggled.components[0].simCompCeilPct).toBe(77);
+    expect(toggled.components[0].compDeltaPct).toBe(-23);
+
+    const subj24EC3112: RawSubject = {
+      course_code: "24EC3112",
+      course_name: "DISCRETE TIME SIGNAL PROCESSING",
+      components: [
+        { ltps: "L", section: "S-52", attended: 21, conducted: 33, absent: 3, tcbr: 9, fr_date: "Y", portal_pct: 88 },
+      ],
+    };
+    const dsp = computeSubjectSimulation(subj24EC3112, {});
+    expect(dsp.components[0].conducted).toBe(33);
+    expect(dsp.components[0].officialEffectiveConducted).toBe(24);
+    expect(dsp.components[0].officialCompCeilPct).toBe(88);
+  });
 });

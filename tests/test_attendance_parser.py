@@ -36,8 +36,11 @@ def test_parse_attendance_register_html_preserves_fr_date_and_grouping():
     assert subjects[0]["course_code"] == "24EC3112"
     assert len(subjects[0]["components"]) == 2
     assert subjects[0]["components"][0]["fr_date"] == "N"
+    assert subjects[0]["components"][0]["conducted"] == 31
     assert subjects[0]["components"][0]["tcbr"] == 2
     assert subjects[0]["components"][1]["fr_date"] == "Y"
+    assert subjects[0]["components"][1]["conducted"] == 14
+    assert subjects[0]["components"][1]["tcbr"] == 2
 
 
 def test_extract_cookies_dict_handles_duplicate_names():
