@@ -3,8 +3,12 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   LogOut,
   Moon,
+  Radio,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -13,10 +17,23 @@ import {
 import {
   buildFlipAllOverrides,
   computeSubjectSimulation,
+  computeUpcomingSlotSkipImpact,
   type AttendanceApiResponse,
   type FrDateFlag,
+  type RawSubject,
   type TermOption,
 } from "@/lib/attendanceMath";
+import {
+  evaluateSlotPostingStatus,
+  getIstDateParts,
+  getSlotTimeRange,
+  getTodaySlotsSorted,
+  resolveLiveOrNextClass,
+  type TimetableResponse,
+  type TimetableSlot,
+  type TodayStatusEntry,
+  type TodayStatusResponse,
+} from "@/lib/periodTimings";
 
 interface AttendanceRegisterPageProps {
   user: { student_name: string; university_id: string };
@@ -37,6 +54,29 @@ const STATUS_LABEL = {
   detention: "Detention <75%",
 };
 
+const TODAY_STATUS_CACHE_TTL_MS = 4 * 60 * 1000;
+
+function matchRegisterComponentForSlot(
+  subjects: RawSubject[],
+  slot: TimetableSlot
+): { key: string; registerUrl: string } | null {
+  const code = slot.course_code.trim().toUpperCase();
+  const ltps = slot.ltps.trim().toUpperCase();
+  const subj = subjects.find((s) => s.course_code.trim().toUpperCase() === code);
+  if (!subj) return null;
+  const exact = subj.components.find(
+    (c) => c.ltps.trim().toUpperCase() === ltps && c.register_url
+  );
+  if (exact && exact.register_url) {
+    return { key: `${code}:${ltps}`, registerUrl: exact.register_url };
+  }
+  const fallback = subj.components.find((c) => Boolean(c.register_url));
+  if (fallback && fallback.register_url) {
+    return { key: `${code}:${ltps}`, registerUrl: fallback.register_url };
+  }
+  return null;
+}
+
 export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
   user,
   theme,
@@ -49,6 +89,133 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Record<string, FrDateFlag>>({});
+  const [timetable, setTimetable] = useState<TimetableResponse | null>(null);
+  const [todayStatuses, setTodayStatuses] = useState<Record<string, TodayStatusEntry[]>>({});
+  const [statusCheckedAt, setStatusCheckedAt] = useState<string>("");
+  const [checkingToday, setCheckingToday] = useState(false);
+  const [todayStripOpen, setTodayStripOpen] = useState(true);
+  const [nowTick, setNowTick] = useState(() => new Date());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(new Date()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const loadTodayStatus = useCallback(
+    async (
+      subjectsList: RawSubject[],
+      tt: TimetableResponse | null,
+      yId: string,
+      sId: string,
+      force = false
+    ) => {
+      if (!tt || subjectsList.length === 0) {
+        setTodayStatuses({});
+        return;
+      }
+      const { isoDate } = getIstDateParts();
+      const todaySlots = getTodaySlotsSorted(tt.weekly);
+      if (todaySlots.length === 0) {
+        setTodayStatuses({});
+        return;
+      }
+
+      const compMap = new Map<string, string>();
+      for (const slot of todaySlots) {
+        const matched = matchRegisterComponentForSlot(subjectsList, slot);
+        if (matched && !compMap.has(matched.key)) {
+          compMap.set(matched.key, matched.registerUrl);
+        }
+      }
+      if (compMap.size === 0) {
+        setTodayStatuses({});
+        return;
+      }
+
+      const cacheKey = `kl_today_status:${user.university_id}:${yId}:${sId}:${isoDate}`;
+      if (!force) {
+        try {
+          const raw = sessionStorage.getItem(cacheKey);
+          if (raw) {
+            const parsed = JSON.parse(raw) as {
+              ts: number;
+              statuses: Record<string, TodayStatusEntry[]>;
+              checked_at: string;
+            };
+            if (Date.now() - parsed.ts < TODAY_STATUS_CACHE_TTL_MS) {
+              setTodayStatuses(parsed.statuses || {});
+              setStatusCheckedAt(parsed.checked_at || "");
+              return;
+            }
+          }
+        } catch {
+          // ignore cache errors
+        }
+      }
+
+      setCheckingToday(true);
+      try {
+        const res = await fetch("/api/attendance/today-status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            date: isoDate,
+            components: Array.from(compMap.entries()).map(([key, register_url]) => ({
+              key,
+              register_url,
+            })),
+          }),
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as TodayStatusResponse;
+        setTodayStatuses(json.statuses || {});
+        setStatusCheckedAt(json.checked_at || "");
+        try {
+          sessionStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+              ts: Date.now(),
+              statuses: json.statuses || {},
+              checked_at: json.checked_at || "",
+            })
+          );
+        } catch {
+          // ignore storage quota
+        }
+      } catch {
+        // non-fatal background check
+      } finally {
+        setCheckingToday(false);
+      }
+    },
+    [user.university_id]
+  );
+
+  const fetchTimetableAndStatus = useCallback(
+    async (subjectsList: RawSubject[], yId: string, sId: string) => {
+      if (subjectsList.length === 0) {
+        setTimetable(null);
+        setTodayStatuses({});
+        return;
+      }
+      try {
+        const qs = new URLSearchParams();
+        if (yId) qs.set("year_id", yId);
+        if (sId) qs.set("sem_id", sId);
+        const res = await fetch(`/api/timetable?${qs.toString()}`, {
+          credentials: "include",
+        });
+        if (!res.ok) return;
+        const tt = (await res.json()) as TimetableResponse;
+        setTimetable(tt);
+        void loadTodayStatus(subjectsList, tt, yId, sId, false);
+      } catch {
+        // non-fatal background fetch
+      }
+    },
+    [loadTodayStatus]
+  );
 
   const fetchRegister = useCallback(async (y = "", s = "") => {
     setLoading(true);
@@ -72,12 +239,17 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
       setYearId(json.options.selected_year);
       setSemId(json.options.selected_sem);
       setOverrides({});
+      void fetchTimetableAndStatus(
+        json.subjects || [],
+        json.options.selected_year,
+        json.options.selected_sem
+      );
     } catch (err: any) {
       setError(err?.message || "Could not reach KLERP");
     } finally {
       setLoading(false);
     }
-  }, [onLogout]);
+  }, [fetchTimetableAndStatus, onLogout]);
 
   useEffect(() => {
     void fetchRegister("", "");
@@ -128,6 +300,29 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
 
   const yearOptions: TermOption[] = data?.options?.academic_years || [];
   const semOptions: TermOption[] = data?.options?.semesters || [];
+
+  const subjectByCode = useMemo(() => {
+    const map = new Map<string, (typeof simulatedSubjects)[number]>();
+    for (const s of simulatedSubjects) {
+      map.set(s.course_code.trim().toUpperCase(), s);
+    }
+    return map;
+  }, [simulatedSubjects]);
+
+  const liveStatus = useMemo(
+    () => resolveLiveOrNextClass(timetable?.weekly, nowTick),
+    [timetable, nowTick]
+  );
+
+  const todaySlots = useMemo(
+    () => getTodaySlotsSorted(timetable?.weekly, nowTick),
+    [timetable, nowTick]
+  );
+
+  const { minutesOfDay: currentIstMinutes } = useMemo(
+    () => getIstDateParts(nowTick),
+    [nowTick]
+  );
 
   return (
     <div className="min-h-screen bg-canvas text-ink-primary">
@@ -221,6 +416,249 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-6 space-y-5">
+        {/* LIVE NOW Banner */}
+        {timetable && (
+          <section className="rounded-xl border border-hairline bg-surface-1 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {liveStatus.state === "live" && liveStatus.slot ? (
+              (() => {
+                const slot = liveStatus.slot;
+                const subj = subjectByCode.get(slot.course_code.trim().toUpperCase());
+                const key = `${slot.course_code.trim().toUpperCase()}:${slot.ltps.trim().toUpperCase()}`;
+                const posting = evaluateSlotPostingStatus(slot, todayStatuses[key]);
+                return (
+                  <>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald/45 bg-emerald/15 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-emerald">
+                          <span className="h-1.5 w-1.5 rounded-full bg-emerald animate-pulse" />
+                          LIVE NOW
+                        </span>
+                        <span className="rounded bg-canvas border border-hairline px-2 py-0.5 font-mono text-xs font-bold text-brass">
+                          {slot.course_code}
+                        </span>
+                        <span className="font-display text-sm font-bold text-ink-primary truncate">
+                          {subj?.course_name || slot.course_code}
+                        </span>
+                        <span className="rounded border border-hairline bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-ink-secondary">
+                          {slot.ltps}
+                        </span>
+                        {slot.room && (
+                          <span className="font-mono text-[11px] text-ink-muted">
+                            · {slot.room}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono text-[11px] text-ink-muted tabular-nums flex items-center gap-2 flex-wrap">
+                        <Clock className="h-3 w-3 text-emerald" />
+                        <span>
+                          Ends in {liveStatus.minutesRemaining} min
+                          {liveStatus.minutesRemaining === 1 ? "" : "s"} ({liveStatus.startTime}–
+                          {liveStatus.endTime})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      {posting.kind === "present" ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-safe/45 bg-status-safe/15 px-3 py-1 font-mono text-xs font-bold text-status-safe tabular-nums">
+                          <Radio className="h-3.5 w-3.5" />
+                          Posted · Present ({posting.summaryText})
+                        </span>
+                      ) : posting.kind === "absent" ? (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-danger/45 bg-status-danger/15 px-3 py-1 font-mono text-xs font-bold text-status-danger tabular-nums">
+                          <Radio className="h-3.5 w-3.5" />
+                          Posted · Absent ({posting.summaryText})
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-brass/40 bg-brass/15 px-3 py-1 font-mono text-xs font-semibold text-brass">
+                          Not Posted Yet
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void loadTodayStatus(subjects, timetable, yearId, semId, true)
+                        }
+                        disabled={checkingToday}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1 font-mono text-[11px] text-ink-primary hover:border-emerald/50 disabled:opacity-50"
+                        title={
+                          statusCheckedAt ? `Last checked ${statusCheckedAt}` : "Re-check register"
+                        }
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${checkingToday ? "animate-spin text-emerald" : ""}`}
+                        />
+                        <span>Re-check</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()
+            ) : liveStatus.state === "upcoming" && liveStatus.slot ? (
+              <>
+                <div className="flex items-center gap-2 flex-wrap font-mono text-xs text-ink-secondary">
+                  <Clock className="h-3.5 w-3.5 text-brass shrink-0" />
+                  <span>
+                    Up Next in{" "}
+                    <strong className="text-ink-primary tabular-nums">
+                      {liveStatus.minutesUntilStart} min
+                      {liveStatus.minutesUntilStart === 1 ? "" : "s"}
+                    </strong>{" "}
+                    ·{" "}
+                    <span className="text-brass font-bold">{liveStatus.slot.course_code}</span> (
+                    {liveStatus.slot.ltps}) · {liveStatus.startTime}–{liveStatus.endTime}
+                    {liveStatus.slot.room ? ` · ${liveStatus.slot.room}` : ""}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadTodayStatus(subjects, timetable, yearId, semId, true)}
+                  disabled={checkingToday}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1 font-mono text-[11px] text-ink-primary hover:border-emerald/50 disabled:opacity-50 self-start sm:self-auto"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${checkingToday ? "animate-spin text-emerald" : ""}`}
+                  />
+                  <span>Re-check</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 flex-wrap font-mono text-xs text-ink-muted">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald shrink-0" />
+                  <span>
+                    Classes wrapped for today
+                    {liveStatus.nextDayLabel && liveStatus.nextDayFirstSlot
+                      ? ` · Next: ${liveStatus.nextDayLabel} ${liveStatus.nextDayStartTime} (${liveStatus.nextDayFirstSlot.course_code})`
+                      : ""}
+                  </span>
+                </div>
+                {todaySlots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void loadTodayStatus(subjects, timetable, yearId, semId, true)}
+                    disabled={checkingToday}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1 font-mono text-[11px] text-ink-primary hover:border-emerald/50 disabled:opacity-50 self-start sm:self-auto"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${checkingToday ? "animate-spin text-emerald" : ""}`}
+                    />
+                    <span>Re-check</span>
+                  </button>
+                )}
+              </>
+            )}
+          </section>
+        )}
+
+        {/* Today's Classes & Skip Check Strip */}
+        {todaySlots.length > 0 && (
+          <section className="rounded-xl border border-hairline bg-surface-1 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setTodayStripOpen((v) => !v)}
+              className="w-full px-4 py-2.5 bg-surface-2/50 flex items-center justify-between gap-2 text-left hover:bg-surface-2/80 transition-colors"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-display text-xs font-bold text-ink-primary">
+                  Today&apos;s Classes &amp; Skip Check
+                </span>
+                <span className="font-mono text-[10px] text-ink-muted tabular-nums">
+                  ({todaySlots.length} scheduled · IST)
+                </span>
+              </div>
+              {todayStripOpen ? (
+                <ChevronUp className="h-4 w-4 text-ink-muted shrink-0" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-ink-muted shrink-0" />
+              )}
+            </button>
+
+            {todayStripOpen && (
+              <div className="divide-y divide-hairline">
+                {todaySlots.map((slot, idx) => {
+                  const { startTime, endTime, startMin, endMin } = getSlotTimeRange(slot);
+                  const code = slot.course_code.trim().toUpperCase();
+                  const ltps = slot.ltps.trim().toUpperCase();
+                  const key = `${code}:${ltps}`;
+                  const posting = evaluateSlotPostingStatus(slot, todayStatuses[key]);
+                  const subj = subjectByCode.get(code);
+                  const isUpcoming = currentIstMinutes < startMin;
+                  const isLive = currentIstMinutes >= startMin && currentIstMinutes < endMin;
+
+                  return (
+                    <div
+                      key={`${key}:${slot.period_start}:${idx}`}
+                      className={`px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-xs tabular-nums ${
+                        isLive ? "bg-emerald/5" : ""
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                        <span className="text-[11px] text-ink-muted w-24 shrink-0">
+                          {startTime}–{endTime}
+                        </span>
+                        <span className="rounded bg-canvas border border-hairline px-1.5 py-0.5 text-[11px] font-bold text-brass">
+                          {code}
+                        </span>
+                        <span className="text-[11px] text-ink-secondary">
+                          ({ltps} · {slot.periods}p)
+                        </span>
+                        {subj && (
+                          <span className="font-sans text-xs text-ink-primary truncate max-w-[240px]">
+                            {subj.course_name}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                        {posting.kind === "present" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-status-safe/40 bg-status-safe/15 px-2.5 py-0.5 text-[11px] font-bold text-status-safe">
+                            Present · {posting.summaryText}
+                          </span>
+                        ) : posting.kind === "absent" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-status-danger/40 bg-status-danger/15 px-2.5 py-0.5 text-[11px] font-bold text-status-danger">
+                            Absent · {posting.summaryText}
+                          </span>
+                        ) : isUpcoming && subj ? (
+                          (() => {
+                            const impact = computeUpcomingSlotSkipImpact(
+                              subj,
+                              ltps,
+                              slot.periods
+                            );
+                            const badgeCls =
+                              impact.verdict === "safe"
+                                ? "border-status-safe/40 bg-status-safe/15 text-status-safe"
+                                : impact.verdict === "condoned"
+                                ? "border-status-warn/40 bg-status-warn/15 text-status-warn"
+                                : "border-status-danger/40 bg-status-danger/15 text-status-danger";
+                            return (
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-ink-muted">
+                                  Skip: {impact.currentPct}% → {impact.afterSkipPct}%
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${badgeCls}`}
+                                >
+                                  {impact.verdictLabel}
+                                </span>
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <span className="rounded-full border border-hairline bg-surface-2 px-2.5 py-0.5 text-[10px] text-ink-muted">
+                            Not Posted
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Global TCBR Quick-Actions Bar */}
         <div className="rounded-xl border border-hairline bg-surface-1 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-0.5">
@@ -371,6 +809,33 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                                   <span className="text-[10px] text-ink-muted">
                                     {comp.section}
                                   </span>
+                                  {(() => {
+                                    const compStatusKey = `${subj.course_code
+                                      .trim()
+                                      .toUpperCase()}:${comp.ltps.trim().toUpperCase()}`;
+                                    const entries = todayStatuses[compStatusKey] || [];
+                                    if (entries.length === 0) return null;
+                                    const hasAbsent = entries.some((e) =>
+                                      e.status.toUpperCase().startsWith("A")
+                                    );
+                                    const tagText = entries
+                                      .map((e) => e.status)
+                                      .join("/");
+                                    return (
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                          hasAbsent
+                                            ? "border-status-danger/40 bg-status-danger/15 text-status-danger"
+                                            : "border-status-safe/40 bg-status-safe/15 text-status-safe"
+                                        }`}
+                                        title={entries
+                                          .map((e) => `H${e.hour}: ${e.status}`)
+                                          .join(", ")}
+                                      >
+                                        Today: {tagText}
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                               </td>
                               <td className="px-3 py-2.5 text-right text-status-safe font-semibold">

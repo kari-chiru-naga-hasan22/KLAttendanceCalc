@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -13,6 +15,8 @@ from api.klerp_client import (
     encrypt_payload,
     fetch_attendance_only,
     fetch_klerp_captcha,
+    fetch_timetable,
+    fetch_today_attendance_status,
     perform_klerp_login,
 )
 
@@ -101,3 +105,47 @@ async def api_attendance(
 ):
     client = KLERPClient(request, response)
     return await fetch_attendance_only(client, year_id=year_id, sem_id=sem_id)
+
+
+@app.get("/api/timetable")
+async def api_timetable(
+    request: Request,
+    response: Response,
+    year_id: str = Query(default=""),
+    sem_id: str = Query(default=""),
+):
+    client = KLERPClient(request, response)
+    return await fetch_timetable(client, year_id=year_id, sem_id=sem_id)
+
+
+class TodayStatusComponentItem(BaseModel):
+    key: str
+    register_url: str
+
+
+class TodayStatusRequest(BaseModel):
+    date: str = ""
+    components: list[TodayStatusComponentItem] = []
+
+
+@app.post("/api/attendance/today-status")
+async def api_attendance_today_status(
+    request: Request,
+    response: Response,
+    body: TodayStatusRequest,
+):
+    client = KLERPClient(request, response)
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist_tz)
+    target_date = (body.date or "").strip() or now_ist.strftime("%Y-%m-%d")
+
+    statuses = await fetch_today_attendance_status(
+        client,
+        [{"key": c.key, "register_url": c.register_url} for c in body.components],
+        target_date,
+    )
+    return {
+        "date": target_date,
+        "checked_at": now_ist.isoformat(timespec="seconds"),
+        "statuses": statuses,
+    }

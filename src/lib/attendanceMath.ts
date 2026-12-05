@@ -9,6 +9,7 @@ export interface RawComponent {
   tcbr: number;
   fr_date: FrDateFlag | string;
   portal_pct: number;
+  register_url?: string | null;
 }
 
 export interface RawSubject {
@@ -76,6 +77,7 @@ export interface SimulatedComponentMetrics {
   simCompCeilPct: number;
   compDeltaPct: number;
   compRawDeltaPct: number;
+  registerUrl: string | null;
 }
 
 export interface SimulatedSubjectMetrics {
@@ -164,6 +166,7 @@ export function computeSubjectSimulation(
       simCompCeilPct,
       compDeltaPct,
       compRawDeltaPct,
+      registerUrl: comp.register_url || null,
     };
   });
 
@@ -205,4 +208,45 @@ export function buildFlipAllOverrides(subjects: RawSubject[]): Record<string, Fr
     });
   }
   return overrides;
+}
+
+export interface UpcomingSlotSkipImpact {
+  currentPct: number;
+  afterSkipPct: number;
+  deltaPct: number;
+  verdict: "safe" | "condoned" | "must_attend";
+  verdictLabel: string;
+}
+
+/**
+ * Computes the live skip impact for an upcoming class using the subject's
+ * currently active simulated weighted totals (respecting Fr Date N <-> Y toggles).
+ */
+export function computeUpcomingSlotSkipImpact(
+  subject: SimulatedSubjectMetrics,
+  ltps: string,
+  periods: number
+): UpcomingSlotSkipImpact {
+  const weight = getComponentWeight(ltps);
+  const count = Math.max(1, periods);
+  const currentPct = subject.simSubjectCeilPct;
+  const nextDenom = subject.simWeightedDenom + count * weight;
+  const nextRaw =
+    nextDenom > 0 ? (subject.simWeightedNum / nextDenom) * 100 : currentPct;
+  const afterSkipPct = ceilKlPercentage(nextRaw);
+  const verdict: UpcomingSlotSkipImpact["verdict"] =
+    afterSkipPct >= 85 ? "safe" : afterSkipPct >= 75 ? "condoned" : "must_attend";
+  const verdictLabel =
+    verdict === "safe"
+      ? "Safe to Skip"
+      : verdict === "condoned"
+      ? "Condoned"
+      : "Must Attend";
+  return {
+    currentPct,
+    afterSkipPct,
+    deltaPct: afterSkipPct - currentPct,
+    verdict,
+    verdictLabel,
+  };
 }

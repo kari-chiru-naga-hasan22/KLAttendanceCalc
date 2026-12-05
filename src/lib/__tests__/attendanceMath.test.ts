@@ -3,6 +3,7 @@ import {
   buildFlipAllOverrides,
   ceilKlPercentage,
   computeSubjectSimulation,
+  computeUpcomingSlotSkipImpact,
   getComponentKey,
   getComponentWeight,
   type RawSubject,
@@ -87,5 +88,35 @@ describe("KL Attendance & TCBR Simulator Math", () => {
     const reset = computeSubjectSimulation(subj, {});
     expect(reset.overrideCount).toBe(0);
     expect(reset.simSubjectCeilPct).toBe(reset.officialSubjectCeilPct);
+  });
+
+  it("computes upcoming slot skip impact respecting Fr Date overrides and Safe/Condoned/Must Attend thresholds", () => {
+    const subj: RawSubject = {
+      course_code: "24EC3112",
+      course_name: "DSP",
+      components: [
+        { ltps: "L", section: "S-52", attended: 25, conducted: 30, absent: 5, tcbr: 2, fr_date: "N", portal_pct: 84 },
+      ],
+    };
+
+    // Official (Fr Date = N): 25/30 -> 84%. Skipping 1 L drops to 25/31 = 80.64% -> 81% (Condoned)
+    const officialMetrics = computeSubjectSimulation(subj, {});
+    const skipOfficial = computeUpcomingSlotSkipImpact(officialMetrics, "L", 1);
+    expect(skipOfficial.currentPct).toBe(84);
+    expect(skipOfficial.afterSkipPct).toBe(81);
+    expect(skipOfficial.verdict).toBe("condoned");
+
+    // Simulated (Fr Date = Y): 25/28 -> 90%. Skipping 1 L drops to 25/29 = 86.21% -> 87% (Safe to Skip)
+    const keyL = getComponentKey("24EC3112", "L", 0);
+    const simMetrics = computeSubjectSimulation(subj, { [keyL]: "Y" });
+    const skipSim = computeUpcomingSlotSkipImpact(simMetrics, "L", 1);
+    expect(skipSim.currentPct).toBe(90);
+    expect(skipSim.afterSkipPct).toBe(87);
+    expect(skipSim.verdict).toBe("safe");
+
+    // Skipping 6 L from official (25/36 = 69.44% -> 70%) triggers Must Attend (<75%)
+    const skipMany = computeUpcomingSlotSkipImpact(officialMetrics, "L", 6);
+    expect(skipMany.afterSkipPct).toBe(70);
+    expect(skipMany.verdict).toBe("must_attend");
   });
 });
