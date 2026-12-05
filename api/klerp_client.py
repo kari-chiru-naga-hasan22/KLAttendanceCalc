@@ -7,7 +7,7 @@ import json
 import os
 import re
 from typing import Any, Optional
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -108,6 +108,15 @@ def extract_csrf(html: str) -> str:
     return ""
 
 
+def _build_cookie_jar(cookies_dict: dict[str, str]) -> httpx.Cookies:
+    """Build an httpx.Cookies jar scoped to KLERP's host so Set-Cookie rotates cleanly."""
+    jar = httpx.Cookies()
+    host = urlparse(KLERP_BASE_URL).hostname or "newerp.kluniversity.in"
+    for k, v in cookies_dict.items():
+        jar.set(str(k), str(v), domain=host, path="/")
+    return jar
+
+
 def _extract_cookies_dict(cookies: httpx.Cookies) -> dict[str, str]:
     """Extract cookies from httpx.Cookies.jar without triggering CookieConflict."""
     return {c.name: c.value for c in cookies.jar if c.value is not None}
@@ -178,7 +187,7 @@ async def perform_klerp_login(
 
     async with httpx.AsyncClient(
         headers=DEFAULT_HEADERS,
-        cookies=pre_cookies,
+        cookies=_build_cookie_jar(pre_cookies),
         follow_redirects=True,
         timeout=httpx.Timeout(20.0, connect=10.0),
     ) as client:
@@ -193,12 +202,6 @@ async def perform_klerp_login(
             LOGIN_URL,
             data=payload,
             headers={"Referer": LOGIN_URL},
-        )
-        history_info = [(h.status_code, str(h.url), h.headers.get("location")) for h in r_post.history]
-        cookie_names = [c.name for c in client.cookies.jar]
-        print(
-            f"[klerp_login] status={r_post.status_code} url={r_post.url} "
-            f"history={history_info} cookies={cookie_names}"
         )
         if not is_login_page(r_post.text, str(r_post.url)):
             cookies = _extract_cookies_dict(client.cookies)
@@ -278,7 +281,7 @@ class KLERPClient:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
         async with httpx.AsyncClient(
             headers=DEFAULT_HEADERS,
-            cookies=self.cookies,
+            cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
             timeout=httpx.Timeout(20.0, connect=10.0),
         ) as client:
@@ -296,7 +299,7 @@ class KLERPClient:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
         async with httpx.AsyncClient(
             headers=DEFAULT_HEADERS,
-            cookies=self.cookies,
+            cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
             timeout=httpx.Timeout(20.0, connect=10.0),
         ) as client:

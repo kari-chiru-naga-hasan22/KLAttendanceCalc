@@ -1,6 +1,11 @@
 import httpx
 
-from api.klerp_client import _extract_cookies_dict, is_login_page, parse_attendance_register_html
+from api.klerp_client import (
+    _build_cookie_jar,
+    _extract_cookies_dict,
+    is_login_page,
+    parse_attendance_register_html,
+)
 
 
 def test_parse_attendance_register_html_preserves_fr_date_and_grouping():
@@ -54,3 +59,10 @@ def test_is_login_page_detects_klerp_login_form():
     """
     assert is_login_page(html, "https://newerp.kluniversity.in/index.php") is True
     assert is_login_page("<html><body>Attendance</body></html>", "https://newerp.kluniversity.in/index.php") is False
+
+
+def test_build_cookie_jar_replaces_rotated_session_cookies():
+    jar = _build_cookie_jar({"PHPSESSID": "old_id", "_csrf": "old_csrf"})
+    jar.set("PHPSESSID", "new_id", domain="newerp.kluniversity.in", path="/")
+    phpsessids = [c.value for c in jar.jar if c.name == "PHPSESSID"]
+    assert phpsessids == ["new_id"]
