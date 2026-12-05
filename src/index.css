@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root,
+[data-theme="dark"] {
+  --bg-canvas: 11 13 12;          /* #0B0D0C Carbon Moss */
+  --bg-surface-1: 18 22 20;       /* #121614 */
+  --bg-surface-2: 25 31 28;       /* #191F1C */
+  --border-hairline: rgba(244, 241, 234, 0.09);
+  --border-strong: rgba(244, 241, 234, 0.18);
+  --text-primary: 244 241, 234;
+  --text-primary: 244 241 234;    /* #F4F1EA */
+  --text-secondary: 154 161 155;  /* #9AA19B */
+  --text-muted: 99 107 101;       /* #636B65 */
+  --accent-primary: 47 179 121;   /* #2FB379 */
+  --accent-brass: 229 169 60;     /* #E5A93C */
+  --status-safe: 47 179 121;      /* #2FB379 */
+  --status-warn: 229 169 60;      /* #E5A93C */
+  --status-danger: 224 82 70;     /* #E05246 */
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg-canvas: 246 244 239;       /* #F6F4EF Archival Paper */
+  --bg-surface-1: 255 255 255;    /* #FFFFFF */
+  --bg-surface-2: 239 236 228;    /* #EFECE4 */
+  --border-hairline: #e2ddd3;
+  --border-strong: #cfc8ba;
+  --text-primary: 20 24 22;       /* #141816 */
+  --text-secondary: 86 94 89;     /* #565E59 */
+  --text-muted: 133 141 135;      /* #858D87 */
+  --accent-primary: 22 107 75;    /* #166B4B Racing Green */
+  --accent-brass: 184 121 20;     /* #B87914 */
+  --status-safe: 22 121 79;       /* #16794F */
+  --status-warn: 180 116 9;       /* #B47409 */
+  --status-danger: 201 54 43;     /* #C9362B */
+  color-scheme: light;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: rgb(var(--bg-canvas));
+    color: rgb(var(--text-primary));
+    font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  }
+
+  * {
+    border-color: var(--border-hairline);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
