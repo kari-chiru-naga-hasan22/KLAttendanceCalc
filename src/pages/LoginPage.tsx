@@ -21,11 +21,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const parseJsonSafe = async (res: Response) => {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { detail: text || `Request failed (${res.status})` };
+    }
+  };
+
   const loadCaptcha = useCallback(async () => {
     setCaptchaLoading(true);
     try {
       const res = await fetch("/api/auth/captcha", { credentials: "include" });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new Error(data?.detail || "Unable to load CAPTCHA");
       }
@@ -59,7 +68,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           captcha_token: captchaToken,
         }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) {
         void loadCaptcha();
         throw new Error(data?.detail || "Login failed");

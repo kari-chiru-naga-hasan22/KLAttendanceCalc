@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -23,8 +24,16 @@ PROFILE_URL = "index.php?r=studentinfo%2Fstudentprofileinfo%2Fviewprofileindi"
 COOKIE_SESSION = "kl_att_session"
 COOKIE_CREDS = "kl_att_creds"
 
+def _build_fernet() -> Fernet:
+    if _ENV_KEY:
+        return Fernet(_ENV_KEY.encode("utf-8"))
+    seed = os.getenv("VERCEL_PROJECT_ID", "kl-attendance-calc-dev-key")
+    digest = hashlib.sha256(seed.encode("utf-8")).digest()
+    return Fernet(base64.urlsafe_b64encode(digest))
+
+
 _ENV_KEY = os.getenv("KL_ATT_SECRET_KEY", os.getenv("EASYKLERP_SECRET_KEY", "")).strip()
-_FERNET = Fernet(_ENV_KEY.encode("utf-8")) if _ENV_KEY else Fernet(Fernet.generate_key())
+_FERNET = _build_fernet()
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -99,6 +108,11 @@ def extract_csrf(html: str) -> str:
     return ""
 
 
+def _extract_cookies_dict(cookies: httpx.Cookies) -> dict[str, str]:
+    """Extract cookies from httpx.Cookies.jar without triggering CookieConflict."""
+    return {c.name: c.value for c in cookies.jar if c.value is not None}
+
+
 def is_login_page(html: str, final_url: str = "") -> bool:
     if "site%2Flogin" in final_url or "site/login" in final_url:
         return True
@@ -130,7 +144,7 @@ async def fetch_klerp_captcha() -> dict[str, str]:
         r_cap = await client.get(cap_src)
         content_type = r_cap.headers.get("content-type", "image/png").split(";")[0].strip() or "image/png"
         b64 = base64.b64encode(r_cap.content).decode("ascii")
-        cookies = {k: v for k, v in client.cookies.items()}
+        cookies = _extract_cookies_dict(client.cookies)
         captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
         return {
             "image_data_url": f"data:{content_type};base64,{b64}",
@@ -177,7 +191,7 @@ async def perform_klerp_login(
             headers={"Referer": LOGIN_URL},
         )
         if not is_login_page(r_post.text, str(r_post.url)):
-            cookies = {k: v for k, v in client.cookies.items()}
+            cookies = _extract_cookies_dict(client.cookies)
             # Extract student name from landing page or profile summary
             name = ""
             psoup = BeautifulSoup(r_post.text, "html.parser")

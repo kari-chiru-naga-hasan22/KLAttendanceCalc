@@ -1,4 +1,6 @@
-from api.klerp_client import parse_attendance_register_html
+import httpx
+
+from api.klerp_client import _extract_cookies_dict, parse_attendance_register_html
 
 
 def test_parse_attendance_register_html_preserves_fr_date_and_grouping():
@@ -31,3 +33,13 @@ def test_parse_attendance_register_html_preserves_fr_date_and_grouping():
     assert subjects[0]["components"][0]["fr_date"] == "N"
     assert subjects[0]["components"][0]["tcbr"] == 2
     assert subjects[0]["components"][1]["fr_date"] == "Y"
+
+
+def test_extract_cookies_dict_handles_duplicate_names():
+    jar = httpx.Cookies()
+    jar.set("PHPSESSID", "old", domain="newerp.kluniversity.in", path="/sub")
+    jar.set("PHPSESSID", "new", domain="newerp.kluniversity.in", path="/")
+    jar.set("_csrf", "token123", domain="newerp.kluniversity.in", path="/")
+    extracted = _extract_cookies_dict(jar)
+    assert extracted["PHPSESSID"] in {"old", "new"}
+    assert extracted["_csrf"] == "token123"
