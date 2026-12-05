@@ -214,11 +214,20 @@ async def perform_klerp_login(
                 "student_name": name or username.strip(),
             }
 
-        lower = r_post.text.lower()
-        if "incorrect username or password" in lower:
+        err_soup = BeautifulSoup(r_post.text, "html.parser")
+        err_texts = [
+            clean_text(el.get_text(" ", strip=True))
+            for el in err_soup.select(".help-block, .invalid-feedback, .alert-danger, .alert")
+        ]
+        err_texts = [t for t in err_texts if t]
+        err_joined = " ".join(err_texts).lower()
+
+        if "incorrect username or password" in err_joined:
             raise HTTPException(status_code=401, detail="Invalid University ID or Password.")
-        if "verification code" in lower or "captcha" in lower:
+        if "verification code" in err_joined or "captcha" in err_joined:
             raise HTTPException(status_code=401, detail="Invalid CAPTCHA. Please try again.")
+        if err_texts:
+            raise HTTPException(status_code=401, detail=err_texts[0])
 
     raise HTTPException(status_code=401, detail="Unable to sign into KLERP.")
 
