@@ -149,33 +149,39 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {yearOptions.length > 0 && (
+            {(yearOptions.length > 0 || semOptions.length > 0) && (
               <div className="inline-flex items-center rounded-lg border border-hairline bg-canvas px-2 py-1 text-xs font-mono">
-                <select
-                  value={yearId}
-                  onChange={(e) => void fetchRegister(e.target.value, semId)}
-                  aria-label="Academic Year"
-                  className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
-                >
-                  {yearOptions.map((y) => (
-                    <option key={y.id} value={y.id} className="bg-surface-1 text-ink-primary">
-                      {y.label}
-                    </option>
-                  ))}
-                </select>
-                <span className="mx-1.5 h-3.5 w-px bg-hairline-strong" />
-                <select
-                  value={semId}
-                  onChange={(e) => void fetchRegister(yearId, e.target.value)}
-                  aria-label="Semester"
-                  className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
-                >
-                  {semOptions.map((s) => (
-                    <option key={s.id} value={s.id} className="bg-surface-1 text-ink-primary">
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
+                {yearOptions.length > 0 && (
+                  <select
+                    value={yearId}
+                    onChange={(e) => void fetchRegister(e.target.value, semId)}
+                    aria-label="Academic Year"
+                    className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
+                  >
+                    {yearOptions.map((y) => (
+                      <option key={y.id} value={y.id} className="bg-surface-1 text-ink-primary">
+                        {y.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {yearOptions.length > 0 && semOptions.length > 0 && (
+                  <span className="mx-1.5 h-3.5 w-px bg-hairline-strong" />
+                )}
+                {semOptions.length > 0 && (
+                  <select
+                    value={semId}
+                    onChange={(e) => void fetchRegister(yearId, e.target.value)}
+                    aria-label="Semester"
+                    className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
+                  >
+                    {semOptions.map((s) => (
+                      <option key={s.id} value={s.id} className="bg-surface-1 text-ink-primary">
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             )}
 

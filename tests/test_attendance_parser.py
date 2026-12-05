@@ -1,6 +1,6 @@
 import httpx
 
-from api.klerp_client import _extract_cookies_dict, parse_attendance_register_html
+from api.klerp_client import _extract_cookies_dict, is_login_page, parse_attendance_register_html
 
 
 def test_parse_attendance_register_html_preserves_fr_date_and_grouping():
@@ -43,3 +43,14 @@ def test_extract_cookies_dict_handles_duplicate_names():
     extracted = _extract_cookies_dict(jar)
     assert extracted["PHPSESSID"] in {"old", "new"}
     assert extracted["_csrf"] == "token123"
+
+
+def test_is_login_page_detects_klerp_login_form():
+    html = """
+    <form id="login-form">
+      <input type="text" id="loginFormUserNameID" name="LoginForm[username]">
+      <input type="password" id="loginFormPasswordID" name="LoginForm[password]">
+    </form>
+    """
+    assert is_login_page(html, "https://newerp.kluniversity.in/index.php") is True
+    assert is_login_page("<html><body>Attendance</body></html>", "https://newerp.kluniversity.in/index.php") is False

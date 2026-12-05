@@ -117,7 +117,11 @@ def is_login_page(html: str, final_url: str = "") -> bool:
     if "site%2Flogin" in final_url or "site/login" in final_url:
         return True
     lower = html.lower()
-    return "loginform-username" in lower and "loginform-password" in lower
+    return (
+        ("loginform[username]" in lower and "loginform[password]" in lower)
+        or ("loginform-username" in lower and "loginform-password" in lower)
+        or ("loginformusernameid" in lower and "loginformpasswordid" in lower)
+    )
 
 
 async def fetch_klerp_captcha() -> dict[str, str]:
