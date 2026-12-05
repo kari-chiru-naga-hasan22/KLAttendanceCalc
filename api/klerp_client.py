@@ -194,6 +194,12 @@ async def perform_klerp_login(
             data=payload,
             headers={"Referer": LOGIN_URL},
         )
+        history_info = [(h.status_code, str(h.url), h.headers.get("location")) for h in r_post.history]
+        cookie_names = [c.name for c in client.cookies.jar]
+        print(
+            f"[klerp_login] status={r_post.status_code} url={r_post.url} "
+            f"history={history_info} cookies={cookie_names}"
+        )
         if not is_login_page(r_post.text, str(r_post.url)):
             cookies = _extract_cookies_dict(client.cookies)
             # Extract student name from landing page or profile summary
@@ -270,11 +276,15 @@ class KLERPClient:
 
     async def get(self, path_or_url: str) -> httpx.Response:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
-        client = get_shared_http_client()
-        res = await client.get(url, cookies=self.cookies)
+        async with httpx.AsyncClient(
+            headers=DEFAULT_HEADERS,
+            cookies=self.cookies,
+            follow_redirects=True,
+            timeout=httpx.Timeout(20.0, connect=10.0),
+        ) as client:
+            res = await client.get(url)
         if is_login_page(res.text, str(res.url)):
             await self._relogin()
-            res = await client.get(url, cookies=self.cookies)
         return res
 
     async def post(
@@ -284,11 +294,15 @@ class KLERPClient:
         headers: Optional[dict[str, str]] = None,
     ) -> httpx.Response:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
-        client = get_shared_http_client()
-        res = await client.post(url, data=data, headers=headers, cookies=self.cookies)
+        async with httpx.AsyncClient(
+            headers=DEFAULT_HEADERS,
+            cookies=self.cookies,
+            follow_redirects=True,
+            timeout=httpx.Timeout(20.0, connect=10.0),
+        ) as client:
+            res = await client.post(url, data=data, headers=headers)
         if is_login_page(res.text, str(res.url)):
             await self._relogin()
-            res = await client.post(url, data=data, headers=headers, cookies=self.cookies)
         return res
 
 
