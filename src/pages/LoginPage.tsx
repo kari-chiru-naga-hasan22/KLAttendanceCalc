@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { AlertCircle, KeyRound, Loader2, Moon, ShieldCheck, Sun } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { AlertCircle, KeyRound, Loader2, Moon, RefreshCw, ShieldCheck, Sun } from "lucide-react";
 
 interface LoginPageProps {
   theme: "dark" | "light";
@@ -14,8 +14,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 }) => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [captcha, setCaptcha] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaImage, setCaptchaImage] = useState<string | null>(null);
+  const [captchaLoading, setCaptchaLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const loadCaptcha = useCallback(async () => {
+    setCaptchaLoading(true);
+    try {
+      const res = await fetch("/api/auth/captcha", { credentials: "include" });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.detail || "Unable to load CAPTCHA");
+      }
+      setCaptchaImage(data.image_data_url);
+      setCaptchaToken(data.captcha_token);
+      setCaptcha("");
+    } catch (err: any) {
+      setError(err?.message || "Unable to load CAPTCHA from KLERP");
+    } finally {
+      setCaptchaLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCaptcha();
+  }, [loadCaptcha]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -26,10 +52,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ username: username.trim(), password }),
+        body: JSON.stringify({
+          username: username.trim(),
+          password,
+          captcha: captcha.trim(),
+          captcha_token: captchaToken,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
+        void loadCaptcha();
         throw new Error(data?.detail || "Login failed");
       }
       onSuccess({
@@ -113,15 +145,54 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <label className="block font-mono text-[11px] uppercase tracking-wider text-ink-secondary">
+              Verification CAPTCHA
+            </label>
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-11 min-w-[140px] items-center justify-center overflow-hidden rounded-xl border border-hairline bg-white px-2">
+                {captchaLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-neutral-500" />
+                ) : captchaImage ? (
+                  <img
+                    src={captchaImage}
+                    alt="KLERP CAPTCHA"
+                    className="h-9 w-auto object-contain"
+                  />
+                ) : (
+                  <span className="font-mono text-[10px] text-neutral-500">Unavailable</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadCaptcha()}
+                disabled={captchaLoading}
+                aria-label="Refresh CAPTCHA"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-hairline bg-canvas text-ink-secondary hover:border-hairline-strong hover:text-ink-primary disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${captchaLoading ? "animate-spin" : ""}`} />
+              </button>
+              <input
+                type="text"
+                required
+                value={captcha}
+                onChange={(e) => setCaptcha(e.target.value)}
+                placeholder="Enter code"
+                autoComplete="off"
+                className="w-full rounded-xl border border-hairline bg-canvas px-3.5 py-2.5 font-mono text-sm text-ink-primary placeholder:text-ink-muted focus:border-emerald focus:outline-none"
+              />
+            </div>
+          </div>
+
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || captchaLoading || !captchaToken}
             className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald px-4 py-3 font-mono text-xs font-bold text-canvas hover:opacity-90 disabled:opacity-60 transition-all"
           >
             {loading ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Solving CAPTCHA &amp; signing into KLERP...</span>
+                <span>Signing into KLERP...</span>
               </>
             ) : (
               <>

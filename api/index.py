@@ -12,6 +12,7 @@ from api.klerp_client import (
     decrypt_payload,
     encrypt_payload,
     fetch_attendance_only,
+    fetch_klerp_captcha,
     perform_klerp_login,
 )
 
@@ -29,11 +30,23 @@ app.add_middleware(
 class LoginRequest(BaseModel):
     username: str
     password: str
+    captcha: str
+    captcha_token: str
+
+
+@app.get("/api/auth/captcha")
+async def api_auth_captcha():
+    return await fetch_klerp_captcha()
 
 
 @app.post("/api/auth/login")
 async def api_auth_login(request: Request, response: Response, body: LoginRequest):
-    result = await perform_klerp_login(body.username, body.password)
+    result = await perform_klerp_login(
+        body.username,
+        body.password,
+        body.captcha,
+        body.captcha_token,
+    )
     secure = _is_secure_cookie(request)
 
     session_token = encrypt_payload(
@@ -41,12 +54,6 @@ async def api_auth_login(request: Request, response: Response, body: LoginReques
             "username": result["username"],
             "student_name": result["student_name"],
             "cookies": result["cookies"],
-        }
-    )
-    creds_token = encrypt_payload(
-        {
-            "username": result["username"],
-            "password": body.password,
         }
     )
 
@@ -58,14 +65,7 @@ async def api_auth_login(request: Request, response: Response, body: LoginReques
         samesite="lax",
         max_age=86400 * 7,
     )
-    response.set_cookie(
-        COOKIE_CREDS,
-        creds_token,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        max_age=86400 * 7,
-    )
+    response.delete_cookie(COOKIE_CREDS)
     return {
         "ok": True,
         "student_name": result["student_name"],

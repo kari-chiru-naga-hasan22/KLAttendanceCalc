@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import io
+import base64
 import json
 import os
 import re
@@ -12,18 +12,6 @@ import httpx
 from bs4 import BeautifulSoup
 from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException, Request, Response
-
-try:
-    from PIL import Image
-except ImportError:  # pragma: no cover
-    Image = None  # type: ignore
-
-try:
-    import ddddocr
-
-    _OCR_ENGINE = ddddocr.DdddOcr(show_ad=False)
-except Exception:  # pragma: no cover
-    _OCR_ENGINE = None
 
 KLERP_BASE_URL = os.getenv("KLERP_BASE_URL", "https://newerp.kluniversity.in").rstrip("/")
 LOGIN_URL = f"{KLERP_BASE_URL}/index.php?r=site%2Flogin"
@@ -111,29 +99,6 @@ def extract_csrf(html: str) -> str:
     return ""
 
 
-def composite_captcha_white_bg(png_bytes: bytes) -> bytes:
-    if Image is None:
-        return png_bytes
-    try:
-        with Image.open(io.BytesIO(png_bytes)) as img:
-            rgba = img.convert("RGBA")
-            white_bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
-            composited = Image.alpha_composite(white_bg, rgba).convert("RGB")
-            buf = io.BytesIO()
-            composited.save(buf, format="PNG")
-            return buf.getvalue()
-    except Exception:
-        return png_bytes
-
-
-def solve_captcha_bytes(png_bytes: bytes) -> str:
-    if _OCR_ENGINE is None:
-        raise RuntimeError("ddddocr engine is not installed in this runtime")
-    cleaned = composite_captcha_white_bg(png_bytes)
-    text = _OCR_ENGINE.classification(cleaned)
-    return re.sub(r"[^a-zA-Z0-9]", "", str(text or "")).strip()
-
-
 def is_login_page(html: str, final_url: str = "") -> bool:
     if "site%2Flogin" in final_url or "site/login" in final_url:
         return True
@@ -141,70 +106,101 @@ def is_login_page(html: str, final_url: str = "") -> bool:
     return "loginform-username" in lower and "loginform-password" in lower
 
 
-async def perform_klerp_login(username: str, password: str, max_attempts: int = 5) -> dict[str, Any]:
+async def fetch_klerp_captcha() -> dict[str, str]:
     """
-    Log into newerp.kluniversity.in using pooled httpx.AsyncClient + ddddocr
-    with up to 5 CAPTCHA retry attempts.
+    Fetch KLERP login page and CAPTCHA image, returning a base64 data URL
+    and an encrypted pre-login token containing CSRF + session cookies.
     """
-    for attempt in range(max_attempts):
-        async with httpx.AsyncClient(
-            headers=DEFAULT_HEADERS,
-            follow_redirects=True,
-            timeout=httpx.Timeout(20.0, connect=10.0),
-        ) as client:
-            r_login = await client.get(LOGIN_URL)
-            soup = BeautifulSoup(r_login.text, "html.parser")
-            csrf = extract_csrf(r_login.text)
-            cap_img = soup.find("img", id="loginform-captcha-image") or soup.find(
-                "img", src=re.compile(r"captcha", re.I)
-            )
-            cap_src = (
-                urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
-                if cap_img and cap_img.get("src")
-                else CAPTCHA_FALLBACK_URL
-            )
-            r_cap = await client.get(cap_src)
-            captcha_text = solve_captcha_bytes(r_cap.content)
-            if not captcha_text:
-                continue
+    async with httpx.AsyncClient(
+        headers=DEFAULT_HEADERS,
+        follow_redirects=True,
+        timeout=httpx.Timeout(20.0, connect=10.0),
+    ) as client:
+        r_login = await client.get(LOGIN_URL)
+        soup = BeautifulSoup(r_login.text, "html.parser")
+        csrf = extract_csrf(r_login.text)
+        cap_img = soup.find("img", id="loginform-captcha-image") or soup.find(
+            "img", src=re.compile(r"captcha", re.I)
+        )
+        cap_src = (
+            urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
+            if cap_img and cap_img.get("src")
+            else CAPTCHA_FALLBACK_URL
+        )
+        r_cap = await client.get(cap_src)
+        content_type = r_cap.headers.get("content-type", "image/png").split(";")[0].strip() or "image/png"
+        b64 = base64.b64encode(r_cap.content).decode("ascii")
+        cookies = {k: v for k, v in client.cookies.items()}
+        captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
+        return {
+            "image_data_url": f"data:{content_type};base64,{b64}",
+            "captcha_token": captcha_token,
+        }
 
-            payload = {
-                "_csrf": csrf,
-                "LoginForm[username]": username.strip(),
-                "LoginForm[password]": password,
-                "LoginForm[captcha]": captcha_text,
-                "LoginForm[rememberMe]": "0",
+
+async def perform_klerp_login(
+    username: str,
+    password: str,
+    captcha: str,
+    captcha_token: str,
+) -> dict[str, Any]:
+    """
+    Log into newerp.kluniversity.in using the user-supplied CAPTCHA and
+    the encrypted pre-login CSRF/cookie token.
+    """
+    pre_login = decrypt_payload(captcha_token)
+    if not pre_login or not pre_login.get("cookies"):
+        raise HTTPException(status_code=400, detail="CAPTCHA expired. Please refresh and try again.")
+    captcha_text = captcha.strip()
+    if not captcha_text:
+        raise HTTPException(status_code=400, detail="Please enter the CAPTCHA text.")
+
+    csrf = str(pre_login.get("csrf", ""))
+    pre_cookies = {str(k): str(v) for k, v in dict(pre_login.get("cookies", {})).items()}
+
+    async with httpx.AsyncClient(
+        headers=DEFAULT_HEADERS,
+        cookies=pre_cookies,
+        follow_redirects=True,
+        timeout=httpx.Timeout(20.0, connect=10.0),
+    ) as client:
+        payload = {
+            "_csrf": csrf,
+            "LoginForm[username]": username.strip(),
+            "LoginForm[password]": password,
+            "LoginForm[captcha]": captcha_text,
+            "LoginForm[rememberMe]": "0",
+        }
+        r_post = await client.post(
+            LOGIN_URL,
+            data=payload,
+            headers={"Referer": LOGIN_URL},
+        )
+        if not is_login_page(r_post.text, str(r_post.url)):
+            cookies = {k: v for k, v in client.cookies.items()}
+            # Extract student name from landing page or profile summary
+            name = ""
+            psoup = BeautifulSoup(r_post.text, "html.parser")
+            hdiv = psoup.find("div", class_=lambda c: c and "fs-5" in c and "fw-medium" in c)
+            if hdiv:
+                lines = [clean_text(l) for l in hdiv.get_text("\n").split("\n") if clean_text(l)]
+                if lines:
+                    name = lines[0]
+            if not name:
+                span = psoup.find("span", class_=re.compile(r"user|profile", re.I))
+                if span:
+                    name = clean_text(span.get_text())
+            return {
+                "cookies": cookies,
+                "username": username.strip(),
+                "student_name": name or username.strip(),
             }
-            r_post = await client.post(
-                LOGIN_URL,
-                data=payload,
-                headers={"Referer": LOGIN_URL},
-            )
-            if not is_login_page(r_post.text, str(r_post.url)):
-                cookies = {k: v for k, v in client.cookies.items()}
-                # Extract student name from landing page or profile summary
-                name = ""
-                psoup = BeautifulSoup(r_post.text, "html.parser")
-                hdiv = psoup.find("div", class_=lambda c: c and "fs-5" in c and "fw-medium" in c)
-                if hdiv:
-                    lines = [clean_text(l) for l in hdiv.get_text("\n").split("\n") if clean_text(l)]
-                    if lines:
-                        name = lines[0]
-                if not name:
-                    span = psoup.find("span", class_=re.compile(r"user|profile", re.I))
-                    if span:
-                        name = clean_text(span.get_text())
-                return {
-                    "cookies": cookies,
-                    "username": username.strip(),
-                    "student_name": name or username.strip(),
-                }
 
-            lower = r_post.text.lower()
-            if "incorrect username or password" in lower:
-                raise HTTPException(status_code=401, detail="Invalid University ID or Password.")
-            if attempt == max_attempts - 1:
-                raise HTTPException(status_code=401, detail="Captcha verification failed after 5 attempts. Please retry.")
+        lower = r_post.text.lower()
+        if "incorrect username or password" in lower:
+            raise HTTPException(status_code=401, detail="Invalid University ID or Password.")
+        if "verification code" in lower or "captcha" in lower:
+            raise HTTPException(status_code=401, detail="Invalid CAPTCHA. Please try again.")
 
     raise HTTPException(status_code=401, detail="Unable to sign into KLERP.")
 
@@ -243,16 +239,7 @@ class KLERPClient:
         )
 
     async def _relogin(self) -> None:
-        if not self.creds_data or not self.creds_data.get("password"):
-            raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
-        res = await perform_klerp_login(
-            str(self.creds_data["username"]),
-            str(self.creds_data["password"]),
-        )
-        self.cookies = res["cookies"]
-        self.student_name = res.get("student_name") or self.student_name
-        self.relogged = True
-        self._persist_cookies()
+        raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
 
     async def get(self, path_or_url: str) -> httpx.Response:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
