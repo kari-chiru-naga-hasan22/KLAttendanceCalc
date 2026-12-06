@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { AlertCircle, KeyRound, Loader2, Moon, RefreshCw, ShieldCheck, Sun } from "lucide-react";
+import { MadeBySunnyBadge } from "@/components/MadeBySunnyBadge";
 
 interface LoginPageProps {
   theme: "dark" | "light";
@@ -101,7 +102,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         </button>
       </div>
 
-      <div className="mx-auto w-full max-w-md rounded-2xl border border-hairline-strong bg-surface-1 p-6 sm:p-8 shadow-2xl space-y-6">
+      <div className="mx-auto w-full max-w-md space-y-4 my-4">
+        <div className="rounded-2xl border border-hairline-strong bg-surface-1 p-6 sm:p-8 shadow-2xl space-y-6">
         <div className="space-y-2">
           <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald/35 bg-emerald/10 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald">
             <ShieldCheck className="h-3.5 w-3.5" />
@@ -212,9 +214,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </button>
         </form>
 
-        <div className="border-t border-hairline pt-4 font-mono text-[10px] text-ink-muted flex items-center justify-between">
-          <span>Weights: L=100 · T=100 · P=50 · S=25</span>
-          <span>Ceiling Rounding</span>
+          <div className="border-t border-hairline pt-4 font-mono text-[10px] text-ink-muted flex items-center justify-between">
+            <span>Weights: L=100 · T=100 · P=50 · S=25</span>
+            <span>Ceiling Rounding</span>
+          </div>
+        </div>
+
+        <div className="flex justify-center">
+          <MadeBySunnyBadge />
         </div>
       </div>
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { MadeBySunnyBadge } from "@/components/MadeBySunnyBadge";
 import { AttendanceRegisterPage } from "@/pages/AttendanceRegisterPage";
 import { LoginPage } from "@/pages/LoginPage";
 
@@ -55,8 +56,9 @@ export const App: React.FC = () => {
 
   if (checking) {
     return (
-      <div className="min-h-screen bg-canvas flex items-center justify-center font-mono text-xs text-ink-secondary">
-        Checking KLERP session...
+      <div className="min-h-screen bg-canvas flex flex-col items-center justify-center gap-4 p-4 font-mono text-xs text-ink-secondary">
+        <span>Checking KLERP session...</span>
+        <MadeBySunnyBadge />
       </div>
     );
   }

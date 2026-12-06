@@ -34,6 +34,7 @@ import {
   type TodayStatusEntry,
   type TodayStatusResponse,
 } from "@/lib/periodTimings";
+import { MadeBySunnyBadge } from "@/components/MadeBySunnyBadge";
 
 interface AttendanceRegisterPageProps {
   user: { student_name: string; university_id: string };
@@ -326,91 +327,107 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
 
   return (
     <div className="min-h-screen bg-canvas text-ink-primary">
-      {/* Compact Single-Row Top Bar */}
+      {/* Sticky Top Header (Zero-Overlap Flex Layout) */}
       <header className="sticky top-0 z-30 border-b border-hairline bg-surface-1/90 backdrop-blur-md">
-        <div className="mx-auto max-w-6xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald/15 border border-emerald/40 font-mono text-xs font-bold text-emerald shrink-0">
-              KL
+        <div className="mx-auto max-w-6xl px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {/* Left Controls: App Title, Student ID, Term Dropdowns */}
+            <div className="flex flex-wrap items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald/15 border border-emerald/40 font-mono text-xs font-bold text-emerald shrink-0">
+                  KL
+                </div>
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-bold text-ink-primary truncate">
+                    Attendance &amp; TCBR Simulator
+                  </div>
+                  <div className="font-mono text-[10px] text-ink-muted truncate tabular-nums">
+                    {user.student_name} · {user.university_id}
+                  </div>
+                </div>
+              </div>
+
+              {(yearOptions.length > 0 || semOptions.length > 0) && (
+                <div className="inline-flex items-center rounded-lg border border-hairline bg-canvas px-2 py-1 text-xs font-mono shrink-0">
+                  {yearOptions.length > 0 && (
+                    <select
+                      value={yearId}
+                      onChange={(e) => void fetchRegister(e.target.value, semId)}
+                      aria-label="Academic Year"
+                      className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
+                    >
+                      {yearOptions.map((y) => (
+                        <option key={y.id} value={y.id} className="bg-surface-1 text-ink-primary">
+                          {y.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {yearOptions.length > 0 && semOptions.length > 0 && (
+                    <span className="mx-1.5 h-3.5 w-px bg-hairline-strong" />
+                  )}
+                  {semOptions.length > 0 && (
+                    <select
+                      value={semId}
+                      onChange={(e) => void fetchRegister(yearId, e.target.value)}
+                      aria-label="Semester"
+                      className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
+                    >
+                      {semOptions.map((s) => (
+                        <option key={s.id} value={s.id} className="bg-surface-1 text-ink-primary">
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
             </div>
-            <div className="min-w-0">
-              <div className="font-display text-sm font-bold text-ink-primary truncate">
-                Attendance &amp; TCBR Simulator
-              </div>
-              <div className="font-mono text-[10px] text-ink-muted truncate tabular-nums">
-                {user.student_name} · {user.university_id}
-              </div>
+
+            {/* Desktop Center Slot (≥1024px) */}
+            <div className="hidden lg:flex flex-1 items-center justify-center min-w-0 px-2">
+              <MadeBySunnyBadge />
+            </div>
+
+            {/* Right Controls: Refresh, Theme Toggle, Sign Out */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void fetchRegister(yearId, semId)}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-ink-primary hover:border-emerald/50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-emerald" : ""}`} />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                aria-label="Toggle theme"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-surface-2 text-ink-secondary hover:text-ink-primary"
+              >
+                {theme === "dark" ? (
+                  <Sun className="h-3.5 w-3.5 text-brass" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5 text-emerald" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onLogout}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-ink-secondary hover:text-status-danger"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {(yearOptions.length > 0 || semOptions.length > 0) && (
-              <div className="inline-flex items-center rounded-lg border border-hairline bg-canvas px-2 py-1 text-xs font-mono">
-                {yearOptions.length > 0 && (
-                  <select
-                    value={yearId}
-                    onChange={(e) => void fetchRegister(e.target.value, semId)}
-                    aria-label="Academic Year"
-                    className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
-                  >
-                    {yearOptions.map((y) => (
-                      <option key={y.id} value={y.id} className="bg-surface-1 text-ink-primary">
-                        {y.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {yearOptions.length > 0 && semOptions.length > 0 && (
-                  <span className="mx-1.5 h-3.5 w-px bg-hairline-strong" />
-                )}
-                {semOptions.length > 0 && (
-                  <select
-                    value={semId}
-                    onChange={(e) => void fetchRegister(yearId, e.target.value)}
-                    aria-label="Semester"
-                    className="bg-transparent px-1 py-0.5 text-ink-primary focus:outline-none cursor-pointer"
-                  >
-                    {semOptions.map((s) => (
-                      <option key={s.id} value={s.id} className="bg-surface-1 text-ink-primary">
-                        {s.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={() => void fetchRegister(yearId, semId)}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-ink-primary hover:border-emerald/50 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-emerald" : ""}`} />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleTheme}
-              aria-label="Toggle theme"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-hairline bg-surface-2 text-ink-secondary hover:text-ink-primary"
-            >
-              {theme === "dark" ? (
-                <Sun className="h-3.5 w-3.5 text-brass" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 text-emerald" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={onLogout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-hairline bg-surface-2 px-2.5 py-1.5 font-mono text-xs text-ink-secondary hover:text-status-danger"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Sign Out</span>
-            </button>
+          {/* Mobile & Tablet Sub-row (<1024px) */}
+          <div className="flex lg:hidden items-center justify-center pt-2 mt-2 border-t border-hairline/70 dark:border-white/5">
+            <MadeBySunnyBadge />
           </div>
         </div>
       </header>
