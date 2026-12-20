@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import http.cookiejar
 import json
 import os
 import re
@@ -202,53 +203,108 @@ def _klerp_timeout() -> httpx.Timeout:
     return httpx.Timeout(20.0, connect=8.0)
 
 
+def _fetch_captcha_sync() -> dict[str, str]:
+    """Stdlib HTTPS fallback for fetch_klerp_captcha bypassing httpx/anyio."""
+    jar = http.cookiejar.CookieJar()
+    ctx = ssl.create_default_context()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(jar),
+        urllib.request.HTTPSHandler(context=ctx),
+    )
+    req_login = urllib.request.Request(LOGIN_URL, headers=DEFAULT_HEADERS, method="GET")
+    with opener.open(req_login, timeout=10.0) as resp:
+        login_html = resp.read().decode("utf-8", errors="replace")
+    soup = BeautifulSoup(login_html, "html.parser")
+    csrf = extract_csrf(login_html)
+    cap_img = (
+        soup.find("img", id="loginFormCaptcha-image")
+        or soup.find("img", id="loginform-captcha-image")
+        or soup.find("img", src=re.compile(r"captcha", re.I))
+    )
+    cap_src = (
+        urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
+        if cap_img and cap_img.get("src")
+        else CAPTCHA_FALLBACK_URL
+    )
+    req_cap = urllib.request.Request(cap_src, headers=DEFAULT_HEADERS, method="GET")
+    with opener.open(req_cap, timeout=10.0) as resp_cap:
+        cap_bytes = resp_cap.read()
+        raw_ct = str(resp_cap.headers.get("Content-Type", "image/png"))
+    content_type = raw_ct.split(";")[0].strip() or "image/png"
+    b64 = base64.b64encode(cap_bytes).decode("ascii")
+    cookies = {c.name: c.value for c in jar if c.value is not None}
+    captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
+    return {
+        "image_data_url": f"data:{content_type};base64,{b64}",
+        "captcha_token": captcha_token,
+    }
+
+
 async def fetch_klerp_captcha() -> dict[str, str]:
     """
     Fetch KLERP login page and CAPTCHA image, returning a base64 data URL
     and an encrypted pre-login token containing CSRF + session cookies.
     """
-    async with _make_async_client(
-        headers=DEFAULT_HEADERS,
-        follow_redirects=True,
-        timeout=_klerp_timeout(),
-    ) as client:
-        r_login = await _request_with_retry(client, "GET", LOGIN_URL, retries=1)
-        if r_login.status_code >= 500:
-            raise HTTPException(
-                status_code=502,
-                detail=f"KL ERP returned an error ({r_login.status_code}) while loading the login page.",
+    try:
+        async with _make_async_client(
+            headers=DEFAULT_HEADERS,
+            follow_redirects=True,
+            timeout=_klerp_timeout(),
+        ) as client:
+            r_login = await _request_with_retry(client, "GET", LOGIN_URL, retries=1)
+            if r_login.status_code >= 500:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"KL ERP returned an error ({r_login.status_code}) while loading the login page.",
+                )
+            soup = BeautifulSoup(r_login.text, "html.parser")
+            csrf = extract_csrf(r_login.text)
+            cap_img = (
+                soup.find("img", id="loginFormCaptcha-image")
+                or soup.find("img", id="loginform-captcha-image")
+                or soup.find("img", src=re.compile(r"captcha", re.I))
             )
-        soup = BeautifulSoup(r_login.text, "html.parser")
-        csrf = extract_csrf(r_login.text)
-        cap_img = (
-            soup.find("img", id="loginFormCaptcha-image")
-            or soup.find("img", id="loginform-captcha-image")
-            or soup.find("img", src=re.compile(r"captcha", re.I))
-        )
-        cap_src = (
-            urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
-            if cap_img and cap_img.get("src")
-            else CAPTCHA_FALLBACK_URL
-        )
-        r_cap = await _request_with_retry(client, "GET", cap_src, retries=1)
-        if r_cap.status_code >= 400 or not r_cap.content:
-            raise HTTPException(
-                status_code=502,
-                detail=f"KL ERP failed to return a CAPTCHA image (status {r_cap.status_code}).",
+            cap_src = (
+                urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
+                if cap_img and cap_img.get("src")
+                else CAPTCHA_FALLBACK_URL
             )
-        content_type = r_cap.headers.get("content-type", "image/png").split(";")[0].strip() or "image/png"
-        if not content_type.startswith("image/"):
-            raise HTTPException(
-                status_code=502,
-                detail="KL ERP did not return a valid CAPTCHA image. Please retry.",
-            )
-        b64 = base64.b64encode(r_cap.content).decode("ascii")
-        cookies = _extract_cookies_dict(client.cookies)
-        captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
-        return {
-            "image_data_url": f"data:{content_type};base64,{b64}",
-            "captcha_token": captcha_token,
-        }
+            r_cap = await _request_with_retry(client, "GET", cap_src, retries=1)
+            if r_cap.status_code >= 400 or not r_cap.content:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"KL ERP failed to return a CAPTCHA image (status {r_cap.status_code}).",
+                )
+            content_type = r_cap.headers.get("content-type", "image/png").split(";")[0].strip() or "image/png"
+            if not content_type.startswith("image/"):
+                raise HTTPException(
+                    status_code=502,
+                    detail="KL ERP did not return a valid CAPTCHA image. Please retry.",
+                )
+            b64 = base64.b64encode(r_cap.content).decode("ascii")
+            cookies = _extract_cookies_dict(client.cookies)
+            captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
+            return {
+                "image_data_url": f"data:{content_type};base64,{b64}",
+                "captcha_token": captcha_token,
+            }
+    except HTTPException as exc:
+        if exc.status_code in (503, 504) and not KLERP_PROXY_URL:
+            t0 = time.perf_counter()
+            try:
+                res = await asyncio.to_thread(_fetch_captcha_sync)
+                print(
+                    f"[klerp] stdlib fallback SUCCEEDED elapsed_ms={int((time.perf_counter() - t0) * 1000)}",
+                    flush=True,
+                )
+                return res
+            except Exception as fb_exc:
+                print(
+                    f"[klerp] stdlib fallback FAILED err={type(fb_exc).__name__}({fb_exc}) "
+                    f"elapsed_ms={int((time.perf_counter() - t0) * 1000)}",
+                    flush=True,
+                )
+        raise
 
 
 async def perform_klerp_login(
