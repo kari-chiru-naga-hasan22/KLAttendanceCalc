@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import httpx
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from api.klerp_client import (
@@ -29,6 +31,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(httpx.TimeoutException)
+async def handle_httpx_timeout(_request: Request, _exc: httpx.TimeoutException):
+    return JSONResponse(
+        status_code=504,
+        content={
+            "detail": "KL ERP (newerp.kluniversity.in) timed out while responding. Please try again in a moment."
+        },
+    )
+
+
+@app.exception_handler(httpx.RequestError)
+async def handle_httpx_request_error(_request: Request, _exc: httpx.RequestError):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "KL ERP (newerp.kluniversity.in) is currently unreachable. Please try again in a moment."
+        },
+    )
 
 
 class LoginRequest(BaseModel):

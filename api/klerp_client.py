@@ -135,6 +135,45 @@ def is_login_page(html: str, final_url: str = "") -> bool:
     )
 
 
+async def _request_with_retry(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    *,
+    retries: int = 2,
+    **kwargs: Any,
+) -> httpx.Response:
+    """Perform an httpx request with brief retry/backoff for transient KLERP network errors."""
+    last_exc: Optional[Exception] = None
+    for attempt in range(retries + 1):
+        try:
+            return await client.request(method, url, **kwargs)
+        except (
+            httpx.ConnectTimeout,
+            httpx.ReadTimeout,
+            httpx.ConnectError,
+            httpx.ReadError,
+            httpx.RemoteProtocolError,
+        ) as exc:
+            last_exc = exc
+            if attempt < retries:
+                await asyncio.sleep(0.35 * (attempt + 1))
+                continue
+    if isinstance(last_exc, httpx.TimeoutException):
+        raise HTTPException(
+            status_code=504,
+            detail="KL ERP (newerp.kluniversity.in) timed out while responding. Please try again in a moment.",
+        ) from last_exc
+    raise HTTPException(
+        status_code=503,
+        detail="KL ERP (newerp.kluniversity.in) is currently unreachable. Please try again in a moment.",
+    ) from last_exc
+
+
+def _klerp_timeout() -> httpx.Timeout:
+    return httpx.Timeout(18.0, connect=6.0)
+
+
 async def fetch_klerp_captcha() -> dict[str, str]:
     """
     Fetch KLERP login page and CAPTCHA image, returning a base64 data URL
@@ -143,9 +182,14 @@ async def fetch_klerp_captcha() -> dict[str, str]:
     async with httpx.AsyncClient(
         headers=DEFAULT_HEADERS,
         follow_redirects=True,
-        timeout=httpx.Timeout(20.0, connect=10.0),
+        timeout=_klerp_timeout(),
     ) as client:
-        r_login = await client.get(LOGIN_URL)
+        r_login = await _request_with_retry(client, "GET", LOGIN_URL, retries=1)
+        if r_login.status_code >= 500:
+            raise HTTPException(
+                status_code=502,
+                detail=f"KL ERP returned an error ({r_login.status_code}) while loading the login page.",
+            )
         soup = BeautifulSoup(r_login.text, "html.parser")
         csrf = extract_csrf(r_login.text)
         cap_img = soup.find("img", id="loginform-captcha-image") or soup.find(
@@ -156,8 +200,18 @@ async def fetch_klerp_captcha() -> dict[str, str]:
             if cap_img and cap_img.get("src")
             else CAPTCHA_FALLBACK_URL
         )
-        r_cap = await client.get(cap_src)
+        r_cap = await _request_with_retry(client, "GET", cap_src, retries=1)
+        if r_cap.status_code >= 400 or not r_cap.content:
+            raise HTTPException(
+                status_code=502,
+                detail=f"KL ERP failed to return a CAPTCHA image (status {r_cap.status_code}).",
+            )
         content_type = r_cap.headers.get("content-type", "image/png").split(";")[0].strip() or "image/png"
+        if not content_type.startswith("image/"):
+            raise HTTPException(
+                status_code=502,
+                detail="KL ERP did not return a valid CAPTCHA image. Please retry.",
+            )
         b64 = base64.b64encode(r_cap.content).decode("ascii")
         cookies = _extract_cookies_dict(client.cookies)
         captcha_token = encrypt_payload({"csrf": csrf, "cookies": cookies})
@@ -191,7 +245,7 @@ async def perform_klerp_login(
         headers=DEFAULT_HEADERS,
         cookies=_build_cookie_jar(pre_cookies),
         follow_redirects=True,
-        timeout=httpx.Timeout(20.0, connect=10.0),
+        timeout=_klerp_timeout(),
     ) as client:
         payload = {
             "_csrf": csrf,
@@ -200,8 +254,11 @@ async def perform_klerp_login(
             "LoginForm[captcha]": captcha_text,
             "LoginForm[rememberMe]": "0",
         }
-        r_post = await client.post(
+        r_post = await _request_with_retry(
+            client,
+            "POST",
             LOGIN_URL,
+            retries=1,
             data=payload,
             headers={"Referer": LOGIN_URL},
         )
@@ -285,9 +342,9 @@ class KLERPClient:
             headers=DEFAULT_HEADERS,
             cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
-            timeout=httpx.Timeout(20.0, connect=10.0),
+            timeout=_klerp_timeout(),
         ) as client:
-            res = await client.get(url)
+            res = await _request_with_retry(client, "GET", url, retries=1)
         if is_login_page(res.text, str(res.url)):
             await self._relogin()
         return res
@@ -303,9 +360,16 @@ class KLERPClient:
             headers=DEFAULT_HEADERS,
             cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
-            timeout=httpx.Timeout(20.0, connect=10.0),
+            timeout=_klerp_timeout(),
         ) as client:
-            res = await client.post(url, data=data, headers=headers)
+            res = await _request_with_retry(
+                client,
+                "POST",
+                url,
+                retries=1,
+                data=data,
+                headers=headers,
+            )
         if is_login_page(res.text, str(res.url)):
             await self._relogin()
         return res
