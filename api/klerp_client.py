@@ -16,6 +16,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException, Request, Response
 
 KLERP_BASE_URL = os.getenv("KLERP_BASE_URL", "https://newerp.kluniversity.in").rstrip("/")
+KLERP_PROXY_URL = os.getenv("KLERP_PROXY_URL", "").strip() or None
 LOGIN_URL = f"{KLERP_BASE_URL}/index.php?r=site%2Flogin"
 CAPTCHA_FALLBACK_URL = f"{KLERP_BASE_URL}/index.php?r=site%2Fcaptcha"
 ATTENDANCE_FORM_URL = "index.php?r=studentattendance%2Fstudentdailyattendance%2Fsearchgetinput"
@@ -174,12 +175,19 @@ def _klerp_timeout() -> httpx.Timeout:
     return httpx.Timeout(18.0, connect=6.0)
 
 
+def _make_async_client(**kwargs: Any) -> httpx.AsyncClient:
+    """Create a per-request AsyncClient, honoring optional KLERP_PROXY_URL."""
+    if KLERP_PROXY_URL:
+        kwargs["proxy"] = KLERP_PROXY_URL
+    return httpx.AsyncClient(**kwargs)
+
+
 async def fetch_klerp_captcha() -> dict[str, str]:
     """
     Fetch KLERP login page and CAPTCHA image, returning a base64 data URL
     and an encrypted pre-login token containing CSRF + session cookies.
     """
-    async with httpx.AsyncClient(
+    async with _make_async_client(
         headers=DEFAULT_HEADERS,
         follow_redirects=True,
         timeout=_klerp_timeout(),
@@ -241,7 +249,7 @@ async def perform_klerp_login(
     csrf = str(pre_login.get("csrf", ""))
     pre_cookies = {str(k): str(v) for k, v in dict(pre_login.get("cookies", {})).items()}
 
-    async with httpx.AsyncClient(
+    async with _make_async_client(
         headers=DEFAULT_HEADERS,
         cookies=_build_cookie_jar(pre_cookies),
         follow_redirects=True,
@@ -338,7 +346,7 @@ class KLERPClient:
 
     async def get(self, path_or_url: str) -> httpx.Response:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
-        async with httpx.AsyncClient(
+        async with _make_async_client(
             headers=DEFAULT_HEADERS,
             cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
@@ -356,7 +364,7 @@ class KLERPClient:
         headers: Optional[dict[str, str]] = None,
     ) -> httpx.Response:
         url = urljoin(f"{KLERP_BASE_URL}/", path_or_url)
-        async with httpx.AsyncClient(
+        async with _make_async_client(
             headers=DEFAULT_HEADERS,
             cookies=_build_cookie_jar(self.cookies),
             follow_redirects=True,
