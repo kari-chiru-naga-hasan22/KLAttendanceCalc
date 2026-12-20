@@ -6,6 +6,10 @@ import hashlib
 import json
 import os
 import re
+import ssl
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from urllib.parse import urljoin, urlparse
@@ -136,6 +140,21 @@ def is_login_page(html: str, final_url: str = "") -> bool:
     )
 
 
+def _make_async_client(**kwargs: Any) -> httpx.AsyncClient:
+    """Create a per-request AsyncClient, honoring optional KLERP_PROXY_URL."""
+    if KLERP_PROXY_URL:
+        kwargs["proxy"] = KLERP_PROXY_URL
+    return httpx.AsyncClient(**kwargs)
+
+
+def _fetch_url_sync(url: str, timeout: float = 10.0) -> tuple[int, str, bytes]:
+    """Fallback stdlib HTTPS fetch bypassing httpx/anyio when connect_tcp stalls."""
+    req = urllib.request.Request(url, headers=DEFAULT_HEADERS, method="GET")
+    ctx = ssl.create_default_context()
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        return int(resp.status), str(resp.headers.get("Content-Type", "")), resp.read()
+
+
 async def _request_with_retry(
     client: httpx.AsyncClient,
     method: str,
@@ -147,6 +166,7 @@ async def _request_with_retry(
     """Perform an httpx request with brief retry/backoff for transient KLERP network errors."""
     last_exc: Optional[Exception] = None
     for attempt in range(retries + 1):
+        t0 = time.perf_counter()
         try:
             return await client.request(method, url, **kwargs)
         except (
@@ -156,6 +176,13 @@ async def _request_with_retry(
             httpx.ReadError,
             httpx.RemoteProtocolError,
         ) as exc:
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            print(
+                f"[klerp] {method} {url} attempt={attempt + 1}/{retries + 1} "
+                f"err={type(exc).__name__}({exc}) elapsed_ms={elapsed_ms} "
+                f"httpx={httpx.__version__}",
+                flush=True,
+            )
             last_exc = exc
             if attempt < retries:
                 await asyncio.sleep(0.35 * (attempt + 1))
@@ -172,14 +199,7 @@ async def _request_with_retry(
 
 
 def _klerp_timeout() -> httpx.Timeout:
-    return httpx.Timeout(18.0, connect=6.0)
-
-
-def _make_async_client(**kwargs: Any) -> httpx.AsyncClient:
-    """Create a per-request AsyncClient, honoring optional KLERP_PROXY_URL."""
-    if KLERP_PROXY_URL:
-        kwargs["proxy"] = KLERP_PROXY_URL
-    return httpx.AsyncClient(**kwargs)
+    return httpx.Timeout(20.0, connect=8.0)
 
 
 async def fetch_klerp_captcha() -> dict[str, str]:
@@ -200,8 +220,10 @@ async def fetch_klerp_captcha() -> dict[str, str]:
             )
         soup = BeautifulSoup(r_login.text, "html.parser")
         csrf = extract_csrf(r_login.text)
-        cap_img = soup.find("img", id="loginform-captcha-image") or soup.find(
-            "img", src=re.compile(r"captcha", re.I)
+        cap_img = (
+            soup.find("img", id="loginFormCaptcha-image")
+            or soup.find("img", id="loginform-captcha-image")
+            or soup.find("img", src=re.compile(r"captcha", re.I))
         )
         cap_src = (
             urljoin(f"{KLERP_BASE_URL}/", str(cap_img["src"]))
