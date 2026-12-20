@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   LogOut,
   Moon,
   Radio,
@@ -34,6 +36,12 @@ import {
   type TodayStatusEntry,
   type TodayStatusResponse,
 } from "@/lib/periodTimings";
+import {
+  formatTcbrRequestText,
+  solveAdminTcbrRequest,
+  type BunkPlanMap,
+} from "@/lib/tcbrBunkSolver";
+import { BunkPlannerDrawer } from "@/components/BunkPlannerDrawer";
 import { MadeBySunnyBadge } from "@/components/MadeBySunnyBadge";
 
 interface AttendanceRegisterPageProps {
@@ -90,6 +98,9 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [overrides, setOverrides] = useState<Record<string, FrDateFlag>>({});
+  const [openPlanners, setOpenPlanners] = useState<Record<string, boolean>>({});
+  const [bunkPlans, setBunkPlans] = useState<Record<string, BunkPlanMap>>({});
+  const [copiedAll, setCopiedAll] = useState(false);
   const [timetable, setTimetable] = useState<TimetableResponse | null>(null);
   const [todayStatuses, setTodayStatuses] = useState<Record<string, TodayStatusEntry[]>>({});
   const [statusCheckedAt, setStatusCheckedAt] = useState<string>("");
@@ -240,6 +251,8 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
       setYearId(json.options.selected_year);
       setSemId(json.options.selected_sem);
       setOverrides({});
+      setBunkPlans({});
+      setOpenPlanners({});
       void fetchTimetableAndStatus(
         json.subjects || [],
         json.options.selected_year,
@@ -299,8 +312,102 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
     setOverrides({});
   };
 
+  const togglePlannerOpen = (courseCode: string) => {
+    setOpenPlanners((prev) => ({ ...prev, [courseCode]: !prev[courseCode] }));
+  };
+
+  const adjustPlannedClass = (
+    courseCode: string,
+    compKey: string,
+    field: "miss" | "attend",
+    delta: number
+  ) => {
+    setBunkPlans((prev) => {
+      const subjectPlan = prev[courseCode] || {};
+      const current = subjectPlan[compKey] || { miss: 0, attend: 0 };
+      const nextVal = Math.max(0, current[field] + delta);
+      const nextEntry = { ...current, [field]: nextVal };
+      const nextSubjectPlan = { ...subjectPlan };
+      if (nextEntry.miss === 0 && nextEntry.attend === 0) {
+        delete nextSubjectPlan[compKey];
+      } else {
+        nextSubjectPlan[compKey] = nextEntry;
+      }
+      return { ...prev, [courseCode]: nextSubjectPlan };
+    });
+  };
+
+  const resetSubjectPlan = (courseCode: string) => {
+    setBunkPlans((prev) => {
+      if (!prev[courseCode]) return prev;
+      const copy = { ...prev };
+      delete copy[courseCode];
+      return copy;
+    });
+  };
+
   const yearOptions: TermOption[] = data?.options?.academic_years || [];
   const semOptions: TermOption[] = data?.options?.semesters || [];
+
+  const termLabel = useMemo(() => {
+    const yearLabel = yearOptions.find((y) => y.id === yearId)?.label || "";
+    const semLabel = semOptions.find((s) => s.id === semId)?.label || "";
+    return [yearLabel, semLabel].filter(Boolean).join(" ").trim();
+  }, [yearOptions, semOptions, yearId, semId]);
+
+  const solverByCourse = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof solveAdminTcbrRequest>>();
+    for (const s of simulatedSubjects) {
+      map.set(s.course_code, solveAdminTcbrRequest(s, bunkPlans[s.course_code] || {}));
+    }
+    return map;
+  }, [simulatedSubjects, bunkPlans]);
+
+  const semesterRequestEntries = useMemo(() => {
+    const entries: Array<{
+      courseCode: string;
+      courseName: string;
+      components: string[];
+    }> = [];
+    for (const s of simulatedSubjects) {
+      const solver = solverByCourse.get(s.course_code);
+      if (
+        solver &&
+        (solver.status === "needs_tcbr" || solver.status === "needs_all_tcbr") &&
+        solver.recommendedFlips.length > 0
+      ) {
+        entries.push({
+          courseCode: s.course_code,
+          courseName: s.course_name,
+          components: solver.recommendedFlips.map((c) => c.ltps),
+        });
+      }
+    }
+    return entries;
+  }, [simulatedSubjects, solverByCourse]);
+
+  const handleCopyAllRequests = async () => {
+    const text = formatTcbrRequestText(
+      termLabel,
+      user.university_id,
+      semesterRequestEntries
+    );
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+    setCopiedAll(true);
+    window.setTimeout(() => setCopiedAll(false), 1800);
+  };
 
   const subjectByCode = useMemo(() => {
     const map = new Map<string, (typeof simulatedSubjects)[number]>();
@@ -697,6 +804,33 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => void handleCopyAllRequests()}
+              disabled={semesterRequestEntries.length === 0}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs font-semibold transition-all disabled:opacity-40 ${
+                copiedAll
+                  ? "border-status-safe/45 bg-status-safe/15 text-status-safe"
+                  : "border-status-warn/45 bg-status-warn/15 text-status-warn hover:border-status-warn"
+              }`}
+            >
+              {copiedAll ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>Copied Requests</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>
+                    Copy TCBR Requests
+                    {semesterRequestEntries.length > 0
+                      ? ` (${semesterRequestEntries.length})`
+                      : ""}
+                  </span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handleFlipAll}
               disabled={pendingTcbrCount === 0}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald px-3 py-1.5 font-mono text-xs font-bold text-canvas hover:opacity-90 disabled:opacity-40 transition-all"
@@ -740,6 +874,12 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
           <div className="space-y-4">
             {simulatedSubjects.map((subj) => {
               const hasChanges = subj.overrideCount > 0 && subj.subjectDeltaPct !== 0;
+              const isPlannerOpen = Boolean(openPlanners[subj.course_code]);
+              const subjectPlan = bunkPlans[subj.course_code] || {};
+              const solver =
+                solverByCourse.get(subj.course_code) ||
+                solveAdminTcbrRequest(subj, subjectPlan);
+              const recommendedKeySet = new Set(solver.recommendedKeys);
               return (
                 <section
                   key={subj.course_code}
@@ -878,47 +1018,56 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                                 )}
                               </td>
                               <td className="px-3 py-2.5 text-center">
-                                {canToggle ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      toggleComponentFrDate(
-                                        comp.key,
-                                        comp.simFrDate,
-                                        comp.officialFrDate
-                                      )
-                                    }
-                                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition-all ${
-                                      comp.isSimulated
-                                        ? "border-emerald bg-emerald/20 text-emerald ring-2 ring-emerald/30"
-                                        : comp.simFrDate === "Y"
-                                        ? "border-status-safe/40 bg-status-safe/15 text-status-safe"
-                                        : "border-brass/40 bg-brass/15 text-brass hover:border-emerald/50"
-                                    }`}
-                                    title="Click to toggle Fr Date (N ↔ Y)"
-                                  >
-                                    {comp.isSimulated && (
-                                      <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
-                                    )}
-                                    <span>{comp.simFrDate}</span>
-                                    {comp.isSimulated && (
-                                      <span className="text-[9px] uppercase opacity-80">
-                                        Simulated
+                                <div className="inline-flex flex-col items-center gap-1">
+                                  {canToggle ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        toggleComponentFrDate(
+                                          comp.key,
+                                          comp.simFrDate,
+                                          comp.officialFrDate
+                                        )
+                                      }
+                                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition-all ${
+                                        comp.isSimulated
+                                          ? "border-emerald bg-emerald/20 text-emerald ring-2 ring-emerald/30"
+                                          : comp.simFrDate === "Y"
+                                          ? "border-status-safe/40 bg-status-safe/15 text-status-safe"
+                                          : "border-brass/40 bg-brass/15 text-brass hover:border-emerald/50"
+                                      }`}
+                                      title="Click to toggle Fr Date (N ↔ Y)"
+                                    >
+                                      {comp.isSimulated && (
+                                        <span className="h-1.5 w-1.5 rounded-full bg-emerald" />
+                                      )}
+                                      <span>{comp.simFrDate}</span>
+                                      {comp.isSimulated && (
+                                        <span className="text-[9px] uppercase opacity-80">
+                                          Simulated
+                                        </span>
+                                      )}
+                                    </button>
+                                  ) : (
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] opacity-60 ${
+                                        comp.officialFrDate === "Y"
+                                          ? "border-status-safe/30 bg-status-safe/10 text-status-safe"
+                                          : "border-hairline bg-surface-2 text-ink-muted"
+                                      }`}
+                                      title="TCBR is 0 — toggling has no effect"
+                                    >
+                                      {comp.officialFrDate}
+                                    </span>
+                                  )}
+                                  {isPlannerOpen &&
+                                    comp.simFrDate !== "Y" &&
+                                    recommendedKeySet.has(comp.key) && (
+                                      <span className="rounded-full border border-status-warn/55 bg-status-warn/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-status-warn shadow-[0_0_10px_rgba(229,169,60,0.2)]">
+                                        Request Y
                                       </span>
                                     )}
-                                  </button>
-                                ) : (
-                                  <span
-                                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] opacity-60 ${
-                                      comp.officialFrDate === "Y"
-                                        ? "border-status-safe/30 bg-status-safe/10 text-status-safe"
-                                        : "border-hairline bg-surface-2 text-ink-muted"
-                                    }`}
-                                    title="TCBR is 0 — toggling has no effect"
-                                  >
-                                    {comp.officialFrDate}
-                                  </span>
-                                )}
+                                </div>
                               </td>
                               <td className="px-4 py-2.5 text-right">
                                 {comp.isSimulated ? (
@@ -960,6 +1109,21 @@ export const AttendanceRegisterPage: React.FC<AttendanceRegisterPageProps> = ({
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Collapsible Bunk Planner & Admin TCBR Request Solver */}
+                  <BunkPlannerDrawer
+                    subject={subj}
+                    solver={solver}
+                    plan={subjectPlan}
+                    termLabel={termLabel}
+                    universityId={user.university_id}
+                    isOpen={isPlannerOpen}
+                    onToggleOpen={() => togglePlannerOpen(subj.course_code)}
+                    onAdjust={(compKey, field, delta) =>
+                      adjustPlannedClass(subj.course_code, compKey, field, delta)
+                    }
+                    onReset={() => resetSubjectPlan(subj.course_code)}
+                  />
                 </section>
               );
             })}
